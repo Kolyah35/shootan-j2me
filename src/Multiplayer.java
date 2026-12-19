@@ -3,7 +3,6 @@ import enet.ENetEvent;
 import enet.ENetPacket;
 import enet.midp.DatagramTransport;
 
-import javax.microedition.io.file.ConnectionClosedException;
 import javax.microedition.lcdui.game.Sprite;
 import java.io.*;
 import java.util.Vector;
@@ -18,23 +17,31 @@ public class Multiplayer {
     static final int PACKET_ADDPLAYER = 1;
     static final int PACKET_MOVE = 2;
     static final int PACKET_REMOVEPLAYER = 3;
-    static final int PACKET_LOADWORLD = 4;
-    static final int PACKET_ADDBULLET = 5;
-    static final int PACKET_REMOVEBULLET = 6;
-    static final int PACKET_SETHP = 7;
-    static final int PACKET_ADDWEAPON = 8;
-    static final int PACKET_UPDATEWEAPON = 9;
-    static final int PACKET_LEVEL = 10;
-    static final int PACKET_UPDATECOLLECTIBLE = 11;
-    static final int PACKET_SETSCORE = 12;
-    static final int PACKET_UPDATEANGLE = 13;
-    static final int PACKET_MESSAGE = 14;
-    static final int PACKET_DAMAGE = 15;
-    static final int PACKET_ROUNDEND = 16;
-    static final int PACKET_THROWGRENADE = 17;
-    static final int PACKET_ADDGRENADE = 18;
-    static final int PACKET_REMOVEGRENADE = 19;
-    static final int PACKET_REVIVE = 20;
+    static final int PACKET_ADDBULLET = 4;
+    static final int PACKET_REMOVEBULLET = 5;
+    static final int PACKET_SETHP = 6;
+    static final int PACKET_ADDWEAPON = 7;
+    static final int PACKET_UPDATEWEAPON = 8;
+    static final int PACKET_LEVEL = 9;
+    static final int PACKET_UPDATECOLLECTIBLE = 10;
+    static final int PACKET_SETSCORE = 11;
+    static final int PACKET_UPDATEANGLE = 12;
+    static final int PACKET_MESSAGE = 13;
+    static final int PACKET_DAMAGE = 14;
+    static final int PACKET_ROUNDEND = 15;
+    static final int PACKET_THROWGRENADE = 16;
+    static final int PACKET_ADDGRENADE = 17;
+    static final int PACKET_REMOVEGRENADE = 18;
+    static final int PACKET_REVIVE = 19;
+    static final int PACKET_ADDALLPLAYERS = 20;
+    static final int PACKET_SHOOT = 21;
+    static final int PACKET_ADDGRENADEINVENTORY = 22;
+
+    private static final int NAME_FIELD_SIZE = 32;
+    private static final int MAX_NAME_BYTES = 30;
+    private static final int MESSAGE_FIELD_SIZE = 512;
+    // "<nickname> " + NULL
+    private static final int MAX_MESSAGE_BYTES = MESSAGE_FIELD_SIZE - 1 - MAX_NAME_BYTES - 3;
 
     public String host;
     public int port = 6890;
@@ -43,7 +50,7 @@ public class Multiplayer {
     public int state = STATE_DISCONNECTED;
     public Vector remotePlayers = new Vector();
 
-    private Game game;
+    private final Game game;
 
     public Multiplayer(Game game, String host) throws IOException {
         this.game = game;
@@ -62,6 +69,23 @@ public class Multiplayer {
     }
 
     public void connect() {
+        byte[] loginPacket;
+        try {
+            byte[] name = game.player.username.getBytes("UTF-8");
+            if (name.length == 0 || name.length > MAX_NAME_BYTES || game.player.username.indexOf('\0') >= 0) {
+                game.disconnectedServer("Nickname must be 1-30 UTF-8 bytes.");
+                return;
+            }
+            // header, char username[32], uint8_t hat.
+            loginPacket = new byte[1 + NAME_FIELD_SIZE + 1];
+            loginPacket[0] = PACKET_AUTH;
+            System.arraycopy(name, 0, loginPacket, 1, name.length);
+            loginPacket[1 + NAME_FIELD_SIZE] = game.player.hat;
+        } catch (IOException exception) {
+            game.disconnectedServer(exception.toString());
+            return;
+        }
+
         System.out.println("Connecting to " + this.host + ":" + this.port + "...");
         client.connect(2, 0);
 
@@ -77,20 +101,7 @@ public class Multiplayer {
 
         state = STATE_LOGGING_IN;
 
-        try { // send login packet
-            ByteArrayOutputStream loginPacket = new ByteArrayOutputStream();
-            DataOutputStream out = new DataOutputStream(loginPacket);
-
-            out.writeByte(PACKET_AUTH);
-            out.writeByte(game.player.hat);
-            out.write(game.player.username.getBytes());
-            out.writeByte(0); // null terminator string
-            out.flush();
-
-            client.send(0, loginPacket.toByteArray(), ENetPacket.FLAG_RELIABLE);
-        } catch (IOException exception) {
-            game.disconnectedServer(exception + " " + exception.getMessage());
-        }
+        client.send(0, loginPacket, ENetPacket.FLAG_RELIABLE);
     }
 
     public void update() {
@@ -108,31 +119,43 @@ public class Multiplayer {
         client.disconnect(0);
     }
 
-    private final byte[] movePacket = new byte[9];
+    private final byte[] movePacket = new byte[13];
     public void sendMove(Game.Player player) {
         movePacket[0] = PACKET_MOVE;
 
-        Utils.writeFloatLE(movePacket, 1, player.x);
-        Utils.writeFloatLE(movePacket, 5, player.y);
+        Utils.writeFloatLE(movePacket, 5, player.x);
+        Utils.writeFloatLE(movePacket, 9, player.y);
 
         client.send(0, movePacket, 0);
     }
 
-    private final byte[] universalPacket = new byte[5];
-    public void sendAngle(float angle) {
-        universalPacket[0] = PACKET_UPDATEANGLE;
-        Utils.writeFloatLE(universalPacket, 1, (float) angle);
+    private final byte[] anglePacket = new byte[9];
 
-        client.send(0, universalPacket, 0);
+    /**
+     * @param angle in degrees
+     */
+    public void sendAngle(float angle) {
+        anglePacket[0] = PACKET_UPDATEANGLE;
+        Utils.writeFloatLE(anglePacket, 5, angle);
+
+        client.send(0, anglePacket, 0);
     }
 
+    private final byte[] universalPacket = new byte[5];
+
+    /**
+     * @param bulletAngle in radians
+     */
     public void sendShoot(float bulletAngle) {
-        universalPacket[0] = PACKET_ADDBULLET;
+        universalPacket[0] = PACKET_SHOOT;
         Utils.writeFloatLE(universalPacket, 1, (float) bulletAngle);
 
         client.send(0, universalPacket, ENetPacket.FLAG_RELIABLE);
     }
 
+    /**
+     * @param grenadeAngle in radians
+     */
     public void sendThrowGrenade(float grenadeAngle) {
         universalPacket[0] = PACKET_THROWGRENADE;
         Utils.writeFloatLE(universalPacket, 1, (float) grenadeAngle);
@@ -140,15 +163,15 @@ public class Multiplayer {
         client.send(0, universalPacket, ENetPacket.FLAG_RELIABLE);
     }
 
-    private final byte[] changeWeaponPacket = new byte[2];
+    private final byte[] changeWeaponPacket = new byte[6];
     public void sendChangeWeapon(byte weapon) {
         changeWeaponPacket[0] = PACKET_UPDATEWEAPON;
-        changeWeaponPacket[1] = weapon;
+        changeWeaponPacket[5] = weapon;
 
         client.send(0, changeWeaponPacket, ENetPacket.FLAG_RELIABLE);
     }
 
-    private final byte[] revivePacket = new byte[1];
+    private final byte[] revivePacket = new byte[13];
     public void sendRevive() {
         revivePacket[0] = PACKET_REVIVE;
 
@@ -156,15 +179,15 @@ public class Multiplayer {
     }
 
     public void sendChatMessage(String message) throws IOException {
-        ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
-        DataOutputStream dataOutputStream = new DataOutputStream(outputStream);
+        byte[] text = message.getBytes("UTF-8");
+        if (text.length > MAX_MESSAGE_BYTES || message.indexOf('\0') >= 0) {
+            throw new IOException("Invalid chat message (maximum " + MAX_MESSAGE_BYTES + " UTF-8 bytes)");
+        }
 
-        dataOutputStream.writeByte(PACKET_MESSAGE);
-        dataOutputStream.write(message.getBytes());
-        dataOutputStream.writeByte(0); // null terminator string
-        dataOutputStream.flush();
-
-        client.send(0, outputStream.toByteArray(), ENetPacket.FLAG_RELIABLE);
+        byte[] chatPacket = new byte[1 + MESSAGE_FIELD_SIZE];
+        chatPacket[0] = PACKET_MESSAGE;
+        System.arraycopy(text, 0, chatPacket, 1, text.length);
+        client.send(0, chatPacket, ENetPacket.FLAG_RELIABLE);
     }
 
     private void handlePacket(ENetPacket packet)  {
@@ -177,16 +200,19 @@ public class Multiplayer {
             header = in.readByte();
 
             switch (header) {
-                case PACKET_AUTH: {
+                case PACKET_ADDALLPLAYERS: {
                     System.out.println("Collecting players...");
-                    byte count = in.readByte();
+                    int count = in.readUnsignedByte();
 
-                    for (byte i = 0; i < count; i++) {
+                    for (int i = 0; i < count; i++) {
                         int id = Utils.readIntLE(in);
                         float x = Utils.readFloatLE(in);
                         float y = Utils.readFloatLE(in);
 
                         int nameLen = Utils.readShortLE(in);
+                        if (nameLen > NAME_FIELD_SIZE - 1 || nameLen + 4 > in.available()) {
+                            throw new IOException("Invalid roster nickname length");
+                        }
                         byte[] name = new byte[nameLen];
                         in.readFully(name);
 
@@ -207,17 +233,19 @@ public class Multiplayer {
                 }
 
                 case PACKET_ADDPLAYER: {
+                    int id = Utils.readIntLE(in);
                     float x = Utils.readFloatLE(in);
                     float y = Utils.readFloatLE(in);
-                    int id = Utils.readIntLE(in);
                     byte hat = in.readByte();
 
                     System.out.println("x=" + x + "; y=" + y + "; id=" + id + "; hat=" + hat);
 
-                    byte[] name = new byte[in.available() - 1];
-                    in.read(name);
+                    byte[] name = new byte[NAME_FIELD_SIZE];
+                    in.readFully(name);
 
-                    String nameStr = new String(name, "UTF-8");
+                    int nameLen = 0;
+                    while (nameLen < name.length && name[nameLen] != 0) nameLen++;
+                    String nameStr = new String(name, 0, nameLen, "UTF-8");
 
                     if (game.player.username.equals(nameStr)) {
                         game.player.id = id;
@@ -261,8 +289,8 @@ public class Multiplayer {
 
                 case PACKET_LEVEL: {
                     // packet level is considered to be accepted and connected and ready to play
-                    state = STATE_CONNECTED;
                     game.connectedServer(Level.createFromPacket(in));
+                    state = STATE_CONNECTED;
                     break;
                 }
 
@@ -300,13 +328,12 @@ public class Multiplayer {
 
                 case PACKET_ADDBULLET: {
                     Game.Bullet bullet = new Game.Bullet();
+                    Utils.readFloatLE(in); // unused angle field
                     bullet.id = Utils.readIntLE(in);
                     bullet.x = Utils.readFloatLE(in);
                     bullet.y = Utils.readFloatLE(in);
                     bullet.speedX = Utils.readFloatLE(in);
                     bullet.speedY = Utils.readFloatLE(in);
-//                    bullet.angle = (float) Math.toDegrees(Utils.readFloatLE(in));
-                    float angle = Utils.readFloatLE(in);
 
                     game.addBullet(bullet);
                     break;
@@ -319,8 +346,9 @@ public class Multiplayer {
                 }
 
                 case PACKET_UPDATEWEAPON: {
-                    byte weapon = in.readByte();
                     int id = Utils.readIntLE(in);
+                    byte weapon = in.readByte();
+                    if (weapon < 0 || weapon >= game.player.weapons.length) break;
 
                     if (id == game.player.id) {
                         game.player.weapon = weapon;
@@ -335,7 +363,9 @@ public class Multiplayer {
 
                 case PACKET_ADDWEAPON: {
                     byte weapon = in.readByte();
-                    game.player.weapons[weapon] = true;
+                    if (weapon >= 0 && weapon < game.player.weapons.length) {
+                        game.player.weapons[weapon] = true;
+                    }
                     break;
                 }
 
@@ -368,11 +398,9 @@ public class Multiplayer {
                 }
 
                 case PACKET_MESSAGE: {
-                    int length = packet.data.length - 1;
-
-                    if (length > 0 && packet.data[length] == 0x00) {
-                        length--;
-                    }
+                    int length = 0;
+                    int limit = Math.min(MESSAGE_FIELD_SIZE, packet.data.length - 1);
+                    while (length < limit && packet.data[1 + length] != 0) length++;
 
                     if (length > 0) {
                         String message = new String(packet.data, 1, length, "UTF-8");
@@ -405,9 +433,11 @@ public class Multiplayer {
                     break;
                 }
 
-                case PACKET_THROWGRENADE: {
+                case PACKET_ADDGRENADE: {
                     Game.Grenade grenade = new Game.Grenade();
 
+                    // AddGrenadePacket has the same layout as AddBulletPacket lul
+                    Utils.readFloatLE(in);
                     grenade.id = Utils.readIntLE(in);
                     grenade.x = Utils.readFloatLE(in);
                     grenade.y = Utils.readFloatLE(in);
@@ -418,8 +448,8 @@ public class Multiplayer {
                     break;
                 }
 
-                case PACKET_ADDGRENADE: {
-                    game.player.grenade = true;
+                case PACKET_ADDGRENADEINVENTORY: {
+                    game.player.grenade = in.readUnsignedByte() != 0;
                     break;
                 }
 
